@@ -855,7 +855,7 @@
                                 <TextBlock Text="Flight review" FontSize="20" FontWeight="SemiBold" DockPanel.Dock="Left" VerticalAlignment="Center" Margin="0,0,20,6"/>
                                 <WrapPanel>
                                     <Button x:Name="btn_DownloadFlightLog" Content="Download diagnostics" Click="btn_DownloadFlightLog_Click" IsEnabled="False" Margin="0,0,7,6" ToolTip="Download flight samples and recent diagnostics while disarmed, including before takeoff; save automatically."/>
-                                    <ComboBox x:Name="flightLogDownloadProfile" SelectedIndex="0" MinWidth="165" Margin="0,0,12,6" ToolTip="Compact keeps roll/pitch PID detail at the same sampling rate. Full precision includes IMU and SRF05 traces on updated firmware, plus yaw and altitude PID channels. Compact omits both sensor traces.">
+                                    <ComboBox x:Name="flightLogDownloadProfile" SelectedIndex="0" MinWidth="165" Margin="0,0,12,6" ToolTip="Both profiles include BMP280 relative height on updated firmware. Compact keeps roll/pitch PID detail. Full precision also includes IMU and SRF05 traces, yaw, and altitude PID channels.">
                                         <ComboBoxItem Content="Compact PID log"/>
                                         <ComboBoxItem Content="Full precision + sensor traces"/>
                                     </ComboBox>

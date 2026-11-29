@@ -117,6 +117,7 @@ namespace DroneLogger.Classes
             return flags == 0 ? "Gyro prediction only" : string.Join(", ", selected);
         }
         public double altitude { get; set; }
+        public double? bmp280_relative_cm { get; set; }
         public double base_throttle { get; set; }
         public double Vz { get; set; }
         public uint Vz_valid { get; set; }

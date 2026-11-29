@@ -29,9 +29,24 @@ public partial class MainWindow
             else if (sample.mixer_limited) e.Row.Background = Brushes.LemonChiffon;
             e.Row.ToolTip = FlightLogSession.DescribeError(sample.error_code);
         };
-        ConfigureReviewPlot(flightLogSignalPlot, "Attitude", "deg");
-        ConfigureReviewPlot(flightLogAltitudePlot, "Altitude", "cm");
+        ConfigureReviewPlot(flightLogSignalPlot, "Attitude", "deg", overview: true);
+        ConfigureReviewPlot(flightLogAltitudePlot, "Altitude", "cm", overview: true);
+        AlignFlightOverviewPlots(flightLogSignalPlot, flightLogAltitudePlot);
+        AlignFlightOverviewPlots(flightLogAltitudePlot, flightLogSignalPlot);
         InitializePidReview();
+    }
+
+    private static void AlignFlightOverviewPlots(WpfPlot source, WpfPlot peer)
+    {
+        source.Plot.Layout.LayoutEngine = new AlignedTimePlotLayout(peer.Plot);
+        source.Plot.Axes.Link(peer, true, false);
+        source.Plot.RenderManager.RenderFinished += (_, render) =>
+        {
+            var other = peer.Plot.LastRender;
+            if (render.FigureRect.Width == other.FigureRect.Width &&
+                (render.DataRect.Left != other.DataRect.Left || render.DataRect.Right != other.DataRect.Right))
+                peer.Refresh();
+        };
     }
 
     private void PopulateFlightLogReview(FlightLogSession session)
@@ -92,11 +107,12 @@ public partial class MainWindow
             ("Average loop dt (since startup)", session.AverageLoopDtMs is double dt ? $"{dt:F3} ms" : "Unavailable"),
             ("Loop iterations", session.LoopIterationCount.ToString("N0")),
             ("Start / end boot ticks", $"{session.StartTickMs} / {session.EndTickMs} ms"),
-            ("Recording format", session.IsFullPrecisionSerial ? "Serial v7 full precision + sensor traces" :
+            ("Recording format", session.IsFullPrecisionSerial ? $"Serial v{session.FormatVersion} full precision + sensor traces" :
                 session.IsSerialRecording ? "Serial telemetry captured by desktop" : $"v{session.FormatVersion} · {session.RawBlob.Length:N0} bytes"),
             ("IMU trace", session.HasImuTrace ? "Recorded in full-precision samples" : "Not included; use full precision on updated firmware"),
             ("SRF05 freshness", session.HasSrf05Trace ? "Echo timestamps and accepted-measurement age recorded" : "Not included; use full precision on updated firmware"),
             ("SRF05 echo details", session.HasSrf05Details ? "Raw distance and specific filter result recorded" : "Not included in this recording"),
+            ("BMP280 height", session.HasBmp280Height ? "Relative to the start of the attempt" : "Unavailable in this log format"),
             ("Roll/pitch damping", session.GyroBasedDamping is bool gyroD ? (gyroD ? "Gyro rate" : "Angle difference") : "Not recorded by this firmware"),
             ("Gyro filter cutoff", session.GyroCutoffHz is int hz ? $"{hz} Hz" : "Unavailable"),
             ("Accelerometer rejection", session.AccelRejectionEnabled is bool rejection ? (rejection ? "Enabled" : "Disabled") : "Unavailable"),
@@ -176,12 +192,15 @@ public partial class MainWindow
         finally { updatingFlightLogSelection = false; }
     }
 
-    private void ConfigureReviewPlot(WpfPlot view, string title, string units)
+    private void ConfigureReviewPlot(WpfPlot view, string title, string units, bool overview = false)
     {
         view.Plot.Title(title);
         view.Plot.XLabel("Time (s)");
         view.Plot.YLabel(units);
-        view.Plot.ShowLegend();
+        if (overview)
+            AlignedTimePlotLayout.AddLegend(view.Plot);
+        else
+            view.Plot.ShowLegend(ScottPlot.Edge.Right);
         view.Refresh();
     }
 
@@ -214,7 +233,7 @@ public partial class MainWindow
         }
         if (x.Count == 0) return;
         var series = view.Plot.Add.Scatter(x.ToArray(), y.ToArray());
-        series.LegendText = "Raw SRF05 (all echoes)";
+        series.LegendText = "Raw SRF05";
         series.Color = ScottPlot.Colors.DarkOrange;
         series.MarkerSize = 3;
         series.LineWidth = 1;
@@ -303,7 +322,7 @@ public partial class MainWindow
                 break;
             case 13:
                 units = "ms";
-                AddReviewSeries(plot, "Time since accepted SRF05 measurement",
+                AddReviewSeries(plot, "SRF05 age",
                     s => s.srf05_age_ms is uint age ? age : double.NaN);
                 break;
             case 14:
@@ -314,12 +333,16 @@ public partial class MainWindow
         string title = ((ComboBoxItem)flightLogSignal.SelectedItem).Content.ToString()!;
         if (flightLogSignal.SelectedIndex == 14 && !recordedFlight.HasSrf05Details)
             title += " · not recorded in this log";
-        ConfigureReviewPlot(plot, title, units);
+        plot.Plot.Title(title);
+        plot.Plot.YLabel(units);
         flightLogAltitudePlot.Plot.Clear();
         AddRawSrf05Series(flightLogAltitudePlot);
         AddReviewSeries(flightLogAltitudePlot, "Filtered altitude", s => s.altitude_valid ? s.altitude : double.NaN,
             ScottPlot.Colors.CornflowerBlue);
+        AddReviewSeries(flightLogAltitudePlot, "BMP280 (relative)", s => s.bmp280_relative_cm ?? double.NaN,
+            ScottPlot.Colors.Purple);
         AddReviewSeries(flightLogAltitudePlot, "Target", s => s.altitude_target, ScottPlot.Colors.Green);
+        AlignedTimePlotLayout.SizeLegends(plot.Plot, flightLogAltitudePlot.Plot);
         signalTimeCursor = plot.Plot.Add.VerticalLine(0);
         altitudeTimeCursor = flightLogAltitudePlot.Plot.Add.VerticalLine(0);
         signalTimeCursor.Color = altitudeTimeCursor.Color = ScottPlot.Colors.Gray;
@@ -354,6 +377,10 @@ public partial class MainWindow
             $"Alt    {(sample.altitude_valid ? sample.altitude.ToString("F1") : "N/A"),8} cm  Vz {(sample.Vz_valid != 0 ? sample.Vz.ToString("F2") : "N/A"),8} m/s\n" +
             $"M1 {sample.m1:F1}%  M2 {sample.m2:F1}%  M3 {sample.m3:F1}%  M4 {sample.m4:F1}%\n" +
             $"Loop {sample.loop_dt_ms:F2} ms  ·  Target {sample.altitude_target:F1} cm";
+        if (recordedFlight.HasBmp280Height)
+            flightLogSelectedValues.Text += sample.bmp280_relative_cm is double bmpCm
+                ? $"\nBMP280 relative height {bmpCm:F1} cm"
+                : "\nBMP280 relative height unavailable";
         flightLogSelectedFlags.Text = $"Error {sample.error_code}: {FlightLogSession.DescribeError(sample.error_code)}\n" +
             $"Altitude hold {(sample.altitude_control_active ? "active" : "inactive")} · Mixer {(sample.mixer_limited ? "limited" : "within limits")}";
         if (sample.landing_active && sample.state is 3 or 4)
@@ -423,6 +450,7 @@ public partial class MainWindow
             ("state_name", "State", -1, null), ("state", "State code", 1, null), ("error_code", "Error", -1, null),
             ("roll", "Roll (deg)", 1, "0.000"), ("pitch", "Pitch (deg)", 1, "0.000"), ("yaw", "Yaw (deg)", 1, "0.000"),
             ("Gz", "Gz (deg/s)", 1, "0.000"), ("altitude", "Altitude (cm)", 1, "0.000"), ("altitude_target", "Target (cm)", 1, "0.000"),
+            ("bmp280_relative_cm", "BMP280 relative height (cm)", 1, "0.0"),
             ("roll_rate_dps", "Roll rate (deg/s)", 1, "0.000"), ("pitch_rate_dps", "Pitch rate (deg/s)", 1, "0.000"),
             ("attitude_rates_valid", "Gyro rates valid", 1, null),
             ("Vz", "Vz (m/s)", 1, "0.000"), ("Vz_valid", "Vz valid", 1, null), ("altitude_valid", "Altitude valid", 1, null),

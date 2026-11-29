@@ -11,6 +11,9 @@ internal static class FlightLogProtocol
     public const int TraceRecordSize = 192, AttitudeTraceSize = 68;
     // Formats 6 and 7 share the same 16-byte trace and maximum download size.
     public const int Srf05TraceSize = 16, Srf05TraceRecordSize = TraceRecordSize + Srf05TraceSize;
+    public const int Bmp280FullVersion = 8, Bmp280CompactVersion = 9, Bmp280Capacity = 502;
+    public const int Bmp280FullRecordSize = Srf05TraceRecordSize + 4;
+    public const int Bmp280CompactRecordSize = CompactRecordSize + 2;
     public const int LegacyRecordSize = 116, LegacyCapacity = 256;
     public const int EventCapacity = 16, EventSize = 104;
     public const int MaxBlobSize = HeaderSize + 64 + Capacity * Srf05TraceRecordSize + EventCapacity * EventSize;

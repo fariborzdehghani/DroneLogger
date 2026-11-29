@@ -13,13 +13,14 @@ public sealed class FlightLogSession
         100, 100, 100, 100, 100, 10, 10, 1000, 100];
     public int FormatVersion { get; init; } = 1;
     public bool IsSerialRecording { get; init; }
-    public bool IsFullPrecisionSerial => IsSerialRecording && FormatVersion >= 7;
+    public bool IsFullPrecisionSerial => IsSerialRecording && FormatVersion is 7 or FlightLogProtocol.Bmp280FullVersion;
     public string? RecordingEnd { get; init; }
     public DateTime? RecordedAt { get; init; }
-    public bool IsCompact => FormatVersion == 4;
-    public bool HasImuTrace => FormatVersion >= 5;
-    public bool HasSrf05Trace => FormatVersion >= 6;
-    public bool HasSrf05Details => FormatVersion >= 7;
+    public bool IsCompact => FormatVersion is 4 or FlightLogProtocol.Bmp280CompactVersion;
+    public bool HasImuTrace => !IsCompact && FormatVersion >= 5;
+    public bool HasSrf05Trace => !IsCompact && FormatVersion >= 6;
+    public bool HasSrf05Details => !IsCompact && FormatVersion >= 7;
+    public bool HasBmp280Height => FormatVersion is FlightLogProtocol.Bmp280FullVersion or FlightLogProtocol.Bmp280CompactVersion;
     public bool? GyroBasedDamping { get; init; }
     public bool EstimatorSettingsRecorded { get; init; }
     public int? GyroCutoffHz { get; init; }
@@ -58,7 +59,7 @@ public sealed class FlightLogSession
     public string TimestampMeaning => IsSerialRecording
         ? "elapsed_ms is desktop capture time since ARM; timestamp_ms is MCU boot time when provided, otherwise desktop capture time."
         : "Milliseconds since MCU boot; elapsed_ms is relative to the first retained sample.";
-    public string Units => "Angles and IMU corrections: deg; gyro rates and IMU bias: deg/s; acceleration: g; IMU/loop dt and SRF05 age: ms; IMU/SRF05 timestamps: ms since boot; Vz: m/s; altitude/target: cm; motor outputs and PID contributions: percent.";
+    public string Units => "Angles and IMU corrections: deg; gyro rates and IMU bias: deg/s; acceleration: g; IMU/loop dt and SRF05 age: ms; IMU/SRF05 timestamps: ms since boot; Vz: m/s; altitude/target and BMP280 relative height: cm; motor outputs and PID contributions: percent.";
 
     public static string DescribeError(ushort code) => code switch
     {
@@ -75,15 +76,24 @@ public sealed class FlightLogSession
     internal static FlightLogSession Decode(byte[] blob, bool liveSample = false)
     {
         if (blob.Length < 128 || blob.Length > FlightLogProtocol.MaxBlobSize ||
-            !blob.AsSpan(0, 4).SequenceEqual("FLOG"u8) || U16(blob, 4) is < 1 or > 7 ||
+            !blob.AsSpan(0, 4).SequenceEqual("FLOG"u8) || U16(blob, 4) is < 1 or > FlightLogProtocol.Bmp280CompactVersion ||
             U16(blob, 36) != 64 || U16(blob, 38) != 64)
             throw new InvalidDataException("Unsupported or damaged flight-log header.");
         int count = U16(blob, 12);
         int version = U16(blob, 4);
-        int recordSize = version >= 6 ? FlightLogProtocol.Srf05TraceRecordSize :
-            version == 5 ? FlightLogProtocol.TraceRecordSize : version == 4 ? FlightLogProtocol.CompactRecordSize :
-            version == 3 ? FlightLogProtocol.RecordSize : FlightLogProtocol.LegacyRecordSize;
-        int capacity = version >= 3 ? FlightLogProtocol.Capacity : FlightLogProtocol.LegacyCapacity;
+        bool compact = version is 4 or FlightLogProtocol.Bmp280CompactVersion;
+        int recordSize = version switch
+        {
+            FlightLogProtocol.Bmp280CompactVersion => FlightLogProtocol.Bmp280CompactRecordSize,
+            FlightLogProtocol.Bmp280FullVersion => FlightLogProtocol.Bmp280FullRecordSize,
+            6 or 7 => FlightLogProtocol.Srf05TraceRecordSize,
+            5 => FlightLogProtocol.TraceRecordSize,
+            4 => FlightLogProtocol.CompactRecordSize,
+            3 => FlightLogProtocol.RecordSize,
+            _ => FlightLogProtocol.LegacyRecordSize
+        };
+        int capacity = version >= FlightLogProtocol.Bmp280FullVersion ? FlightLogProtocol.Bmp280Capacity :
+            version >= 3 ? FlightLogProtocol.Capacity : FlightLogProtocol.LegacyCapacity;
         int messageCount = version >= 2 ? U16(blob, 48) : 0;
         if (messageCount > FlightLogProtocol.EventCapacity ||
             (version >= 2 && U16(blob, 50) != FlightLogProtocol.EventSize) ||
@@ -91,7 +101,8 @@ public sealed class FlightLogSession
             blob.Length != 128 + count * recordSize + messageCount * FlightLogProtocol.EventSize ||
             U16(blob, 16) != (liveSample ? LiveSerialProtocol.IntervalMs : version >= 3 ? 10 : 50) ||
             blob[18] < 1 || blob[18] > (version >= 2 ? 4 : 3) ||
-            (liveSample && (version != 7 || count != 1 || messageCount != 0 || blob[18] != 4)))
+            (liveSample && (version is not (7 or FlightLogProtocol.Bmp280FullVersion) ||
+                            count != 1 || messageCount != 0 || blob[18] != 4)))
             throw new InvalidDataException("Flight-log length or sample count is invalid.");
 
         bool estimatorSettings = version >= 4 && blob[52] == 1;
@@ -134,7 +145,7 @@ public sealed class FlightLogSession
         {
             int offset = 128 + i * recordSize;
             double[] v = new double[version >= 3 ? 29 : 27];
-            if (version == 4)
+            if (compact)
             {
                 // Same order and scale factors as FlightRecorder.c; omitted channels stay unavailable.
                 Array.Fill(v, double.NaN);
@@ -171,8 +182,18 @@ public sealed class FlightLogSession
                 attitude_rates_valid = ratesValid,
                 gyro_based_damping = session.GyroBasedDamping
             };
-            if (version >= 5) DecodeImuTrace(blob, offset + 124, sample);
-            if (version >= 6) DecodeSrf05Trace(blob, offset + 192, sample, version >= 7);
+            if (session.HasImuTrace) DecodeImuTrace(blob, offset + 124, sample);
+            if (session.HasSrf05Trace) DecodeSrf05Trace(blob, offset + 192, sample, session.HasSrf05Details);
+            if (version == FlightLogProtocol.Bmp280FullVersion)
+            {
+                double height = ReadFloat(blob, offset + FlightLogProtocol.Srf05TraceRecordSize);
+                if (double.IsFinite(height)) sample.bmp280_relative_cm = height;
+            }
+            else if (version == FlightLogProtocol.Bmp280CompactVersion)
+            {
+                short height = BinaryPrimitives.ReadInt16LittleEndian(blob.AsSpan(offset + FlightLogProtocol.CompactRecordSize));
+                if (height != short.MinValue) sample.bmp280_relative_cm = height;
+            }
             session.Samples.Add(sample);
         }
         for (int i = 0; i < messageCount; i++)
