@@ -16,6 +16,7 @@ namespace DroneLogger.Classes
         private double currentX;
         private int pointLimit = MAX_POINTS;
         private Config? recordedConfiguration;
+        private double? recordedAltitudeTargetCm;
         private bool batchLoading;
         private bool isPaused;
     // configurable Y axis ranges for Vz (vertical velocity)
@@ -48,7 +49,8 @@ namespace DroneLogger.Classes
         private readonly List<double> pitchTarget = new();
 
         private readonly List<double> altitudeX = new();
-        private readonly List<double> altitudeValues = new();
+        private readonly List<double> altitudeTargetValues = new();
+        private readonly List<double> fusionAltitudeValues = new();
         private readonly List<double> rawAltitudeX = new();
         private readonly List<double> rawAltitudeValues = new();
         private uint? lastRawEchoMs;
@@ -63,7 +65,6 @@ namespace DroneLogger.Classes
         private ScottPlot.Plottables.Scatter rollActualPlot = null!, rollTargetPlot = null!;
         private ScottPlot.Plottables.Scatter pitchPPlot = null!, pitchIPlot = null!, pitchDPlot = null!, pitchTPlot = null!;
         private ScottPlot.Plottables.Scatter pitchActualPlot = null!, pitchTargetPlot = null!;
-        private ScottPlot.Plottables.Scatter altitudePlotObj = null!;
         private ScottPlot.Plottables.Scatter yawPlotObj = null!;
     private ScottPlot.Plottables.Scatter vzPlotObj = null!;
 
@@ -181,9 +182,15 @@ namespace DroneLogger.Classes
             pitchPIDPlot.Plot.Legend.Alignment = Alignment.UpperLeft;
 
             // Altitude plot
-            altitudePlotObj = altitudePlot.Plot.Add.Scatter(altitudeX, altitudeValues);
-            altitudePlotObj.LegendText = "Filtered altitude";
-            altitudePlotObj.Color = ScottPlot.Colors.CornflowerBlue;
+            var targetAltitude = altitudePlot.Plot.Add.Scatter(altitudeX, altitudeTargetValues);
+            targetAltitude.LegendText = "Target";
+            targetAltitude.Color = ScottPlot.Colors.Green;
+            targetAltitude.MarkerSize = 0;
+            var fusionAltitude = altitudePlot.Plot.Add.Scatter(altitudeX, fusionAltitudeValues);
+            fusionAltitude.LegendText = "Fusion altitude";
+            fusionAltitude.Color = ScottPlot.Colors.CornflowerBlue;
+            fusionAltitude.MarkerSize = 0;
+            altitudePlot.Plot.YLabel("cm");
             altitudePlot.Plot.Legend.IsVisible = true;
             altitudePlot.Plot.Legend.Alignment = Alignment.UpperLeft;
             // enforce fixed Y range for altitude
@@ -208,7 +215,7 @@ namespace DroneLogger.Classes
             yawPlot.Plot.Axes.SetLimits(0, MAX_POINTS, YawYMin, YawYMax);
         }
 
-        public void UpdatePlots(LogData dataPoint)
+        public void UpdatePlots(LogData dataPoint, double? configuredAltitudeTargetCm = null)
         {
             if (isPaused)
                 return;
@@ -217,27 +224,7 @@ namespace DroneLogger.Classes
             currentX = recordedConfiguration != null ? dataPoint.elapsed_ms / 1000.0 : dataPointIndex;
             UpdateRollData(dataPoint);
             UpdatePitchData(dataPoint);
-            if (recordedConfiguration != null &&
-                dataPoint.srf05_last_echo_ms != lastRawEchoMs &&
-                dataPoint.TryGetRawSrf05Echo(out double echoTime, out double rawCm))
-            {
-                lastRawEchoMs = dataPoint.srf05_last_echo_ms;
-                rawAltitudeX.Add(echoTime);
-                rawAltitudeValues.Add(rawCm);
-                if (rawAltitudeX.Count > pointLimit)
-                {
-                    rawAltitudeX.RemoveAt(0);
-                    rawAltitudeValues.RemoveAt(0);
-                }
-                if (rawAltitudePlotObj == null)
-                {
-                    rawAltitudePlotObj = altitudePlot.Plot.Add.Scatter(rawAltitudeX, rawAltitudeValues);
-                    rawAltitudePlotObj.LegendText = "Raw SRF05 (all echoes)";
-                    rawAltitudePlotObj.Color = ScottPlot.Colors.DarkOrange;
-                    rawAltitudePlotObj.MarkerSize = 3;
-                    rawAltitudePlotObj.LineWidth = 1;
-                }
-            }
+            UpdateAltitudeData(dataPoint, configuredAltitudeTargetCm);
 
             // Single refresh for all plots
             if (!batchLoading) RefreshPlots();
@@ -249,6 +236,7 @@ namespace DroneLogger.Classes
         {
             Reset();
             recordedConfiguration = session.Configuration;
+            recordedAltitudeTargetCm = session.ConfiguredAltitudeTargetCm;
             pointLimit = FlightLogProtocol.Capacity;
         }
 
@@ -314,41 +302,77 @@ namespace DroneLogger.Classes
                 pitchActualPlot,
                 pitchTargetPlot,
                 pitchPlot);
-            AddAltitudeYawPoint(currentX,
-                dataPoint.altitude_valid ? dataPoint.altitude : double.NaN,
-                dataPoint.Vz_valid == 1 ? dataPoint.Vz : double.NaN,
-                dataPoint.yaw, altitudeX, altitudeValues, vzX, vzValues, yawX, yawValues, altitudePlotObj, vzPlotObj, yawPlotObj, altitudePlot, vzPlot, yawPlot);
+            AddYawAndVzPoint(currentX, dataPoint.Vz_valid == 1 ? dataPoint.Vz : double.NaN,
+                dataPoint.yaw, vzX, vzValues, yawX, yawValues, vzPlot, yawPlot);
         }
 
         private static double ParseTarget(string text) => double.TryParse(text, out double value) ? value : 0;
 
-        private void AddAltitudeYawPoint(
-            double index,
-            double altitude,
-            double vz,
-            double yaw,
-            List<double> altX, List<double> altList,
-            List<double> vzXList, List<double> vzList,
-            List<double> yawXList, List<double> yawList,
-            ScottPlot.Plottables.Scatter altPlotObj, ScottPlot.Plottables.Scatter vzPlotObj, ScottPlot.Plottables.Scatter yawPlotObj,
-            ScottPlot.WPF.WpfPlot altPlotControl, ScottPlot.WPF.WpfPlot vzPlotControl, ScottPlot.WPF.WpfPlot yawPlotControl)
+        private void UpdateAltitudeData(LogData sample, double? configuredAltitudeTargetCm)
         {
-            // Altitude
-            altX.Add(index);
-            altList.Add(altitude);
+            double? target = recordedConfiguration != null ? recordedAltitudeTargetCm : configuredAltitudeTargetCm;
+            if (!target.HasValue && recordedConfiguration == null &&
+                double.TryParse(context.txt_TakeoffAltitude.Text, out double entered) && double.IsFinite(entered) && entered > 0)
+                target = entered;
 
-            if (altX.Count > pointLimit)
+            altitudeX.Add(currentX);
+            altitudeTargetValues.Add(target ?? (sample.altitude_target > 0 ? sample.altitude_target : double.NaN));
+            fusionAltitudeValues.Add(sample.fusion_height_cm is double fused && double.IsFinite(fused)
+                ? fused : double.NaN);
+            if (altitudeX.Count > pointLimit)
             {
-                altX.RemoveAt(0);
-                altList.RemoveAt(0);
+                altitudeX.RemoveAt(0);
+                altitudeTargetValues.RemoveAt(0);
+                fusionAltitudeValues.RemoveAt(0);
             }
 
-            double minAltX = altX.Count > 0 ? altX[0] : 0;
-            double maxAltX = altX.Count > 0 ? altX[^1] : MAX_POINTS;
+            if (sample.srf05_last_echo_ms != lastRawEchoMs)
+            {
+                double echoX = currentX;
+                double rawCm;
+                bool hasEcho = recordedConfiguration == null
+                    ? sample.TryGetRawSrf05Distance(out rawCm)
+                    : sample.TryGetRawSrf05Echo(out echoX, out rawCm);
+                if (hasEcho)
+                {
+                    lastRawEchoMs = sample.srf05_last_echo_ms;
+                    rawAltitudeX.Add(echoX);
+                    rawAltitudeValues.Add(rawCm);
+                    if (rawAltitudePlotObj == null)
+                    {
+                        rawAltitudePlotObj = altitudePlot.Plot.Add.Scatter(rawAltitudeX, rawAltitudeValues);
+                        rawAltitudePlotObj.LegendText = "Raw SRF05";
+                        rawAltitudePlotObj.Color = ScottPlot.Colors.DarkOrange;
+                        rawAltitudePlotObj.MarkerSize = 3;
+                        rawAltitudePlotObj.LineWidth = 1;
+                    }
+                }
+            }
 
-            // Use configurable fixed Y range for altitude
-            altPlotControl.Plot.Axes.SetLimits(minAltX, maxAltX + 1, AltitudeYMin, AltitudeYMax);
+            while (rawAltitudeX.Count > 0 && rawAltitudeX[0] < altitudeX[0])
+            {
+                rawAltitudeX.RemoveAt(0);
+                rawAltitudeValues.RemoveAt(0);
+            }
 
+            if (recordedConfiguration == null)
+            {
+                var axes = altitudePlot.Plot.Axes;
+                axes.AutoScaleY();
+                var limits = axes.GetLimits();
+                axes.SetLimits(altitudeX[0], currentX + 1,
+                    Math.Min(AltitudeYMin, limits.Bottom), Math.Max(AltitudeYMax, limits.Top));
+            }
+        }
+
+        private void AddYawAndVzPoint(
+            double index,
+            double vz,
+            double yaw,
+            List<double> vzXList, List<double> vzList,
+            List<double> yawXList, List<double> yawList,
+            ScottPlot.WPF.WpfPlot vzPlotControl, ScottPlot.WPF.WpfPlot yawPlotControl)
+        {
             // Yaw
             yawXList.Add(index);
             yawList.Add(yaw);
@@ -444,6 +468,7 @@ namespace DroneLogger.Classes
         public void Reset()
         {
             recordedConfiguration = null;
+            recordedAltitudeTargetCm = null;
             lastRawEchoMs = null;
             rawAltitudePlotObj = null;
             pointLimit = MAX_POINTS;
@@ -495,7 +520,8 @@ namespace DroneLogger.Classes
             pitchActual.Clear();
             pitchTarget.Clear();
             altitudeX.Clear();
-            altitudeValues.Clear();
+            altitudeTargetValues.Clear();
+            fusionAltitudeValues.Clear();
             rawAltitudeX.Clear();
             rawAltitudeValues.Clear();
             vzX.Clear();

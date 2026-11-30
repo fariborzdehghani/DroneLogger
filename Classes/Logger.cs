@@ -237,7 +237,8 @@ namespace DroneLogger.Classes
                         FlightLogSession snapshot = LiveSerialProtocol.DecodeLine(line);
                         LogData sample = snapshot.Samples[0];
                         context.RecordSerialTelemetry(sample, true, receivedAt, snapshot);
-                        if (ShowLiveTelemetry) DisplayTelemetry(sample);
+                        if (ShowLiveTelemetry)
+                            DisplayTelemetry(sample, configuredAltitudeTargetCm: snapshot.ConfiguredAltitudeTargetCm);
                     }
                     else if (TryExtractMessagePayload(line, "Data", out jsonData))
                     {
@@ -301,7 +302,8 @@ namespace DroneLogger.Classes
         }
 
         // Used on the UI thread for live data and recorded playback alike.
-        internal void DisplayTelemetry(LogData logData, bool updatePlots = true)
+        internal void DisplayTelemetry(LogData logData, bool updatePlots = true,
+            double? configuredAltitudeTargetCm = null)
         {
             // Existing updates
             context.lbl_Roll.Content = logData.roll.ToString("F2");
@@ -360,7 +362,7 @@ namespace DroneLogger.Classes
             if (logData != null)
             {
                 UpdateMotorIndicators(logData.m1, logData.m2, logData.m3, logData.m4);
-                if (updatePlots) pidPlotter.UpdatePlots(logData);
+                if (updatePlots) pidPlotter.UpdatePlots(logData, configuredAltitudeTargetCm);
                 // Keep both the full simulator and compact main-tab view in sync.
                 try
                 {

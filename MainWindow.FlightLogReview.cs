@@ -72,7 +72,7 @@ public partial class MainWindow
             (loopTimes.Length == 0 ? "" : $"Retained sample peak: {loopTimes.Max():F2} ms.");
         flightLogRetention.Text = session.OverwrittenSamples == 0 ? "No samples overwritten" :
             $"{session.OverwrittenSamples} earlier samples overwritten";
-        int altitudeValid = session.Samples.Count(s => s.altitude_valid);
+        int altitudeValid = session.Samples.Count(s => s.HasFreshAltitude);
         int velocityValid = session.Samples.Count(s => s.Vz_valid != 0);
         flightLogValidity.Text = $"Altitude {altitudeValid}/{session.Samples.Count} · Vz {velocityValid}/{session.Samples.Count}";
         flightLogLimits.Text = $"Mixer limited in {session.Samples.Count(s => s.mixer_limited)} samples";
@@ -93,7 +93,7 @@ public partial class MainWindow
             ("Throttle limits", $"{c.MinThrottle} – {c.MaxThrottle} %"),
             ("Takeoff ramp", $"{c.TakeoffThrottleRampPerSecond:G} %/s"),
             ("Takeoff altitude", $"{c.TakeoffAltitudeCm} cm"),
-            ("SRF05 automatic landing", c.Srf05FailsafeEnabled ? "Enabled" : "Disabled"),
+            ("Takeoff timeout landing", c.Srf05FailsafeEnabled ? "Enabled" : "Disabled"),
             ("Maximum flight angle", $"{c.MaxAngle} deg"),
             ("Target roll / pitch", $"{c.TargetRoll} / {c.TargetPitch} deg"),
             ("Target yaw", $"{c.TargetYaw} deg"),
@@ -113,6 +113,8 @@ public partial class MainWindow
             ("SRF05 freshness", session.HasSrf05Trace ? "Echo timestamps and accepted-measurement age recorded" : "Not included; use full precision on updated firmware"),
             ("SRF05 echo details", session.HasSrf05Details ? "Raw distance and specific filter result recorded" : "Not included in this recording"),
             ("BMP280 height", session.HasBmp280Height ? "Relative to the start of the attempt" : "Unavailable in this log format"),
+            ("Altitude fusion", session.FusionControlsAltitude ? "Flight-control estimator" :
+                session.HasAltitudeFusion ? "Shadow estimator" : "Unavailable in this log format"),
             ("Roll/pitch damping", session.GyroBasedDamping is bool gyroD ? (gyroD ? "Gyro rate" : "Angle difference") : "Not recorded by this firmware"),
             ("Gyro filter cutoff", session.GyroCutoffHz is int hz ? $"{hz} Hz" : "Unavailable"),
             ("Accelerometer rejection", session.AccelRejectionEnabled is bool rejection ? (rejection ? "Enabled" : "Disabled") : "Unavailable"),
@@ -336,12 +338,12 @@ public partial class MainWindow
         plot.Plot.Title(title);
         plot.Plot.YLabel(units);
         flightLogAltitudePlot.Plot.Clear();
+        double? targetAltitude = recordedFlight.ConfiguredAltitudeTargetCm;
+        AddReviewSeries(flightLogAltitudePlot, "Target",
+            s => targetAltitude ?? (s.altitude_target > 0 ? s.altitude_target : double.NaN), ScottPlot.Colors.Green);
         AddRawSrf05Series(flightLogAltitudePlot);
-        AddReviewSeries(flightLogAltitudePlot, "Filtered altitude", s => s.altitude_valid ? s.altitude : double.NaN,
-            ScottPlot.Colors.CornflowerBlue);
-        AddReviewSeries(flightLogAltitudePlot, "BMP280 (relative)", s => s.bmp280_relative_cm ?? double.NaN,
-            ScottPlot.Colors.Purple);
-        AddReviewSeries(flightLogAltitudePlot, "Target", s => s.altitude_target, ScottPlot.Colors.Green);
+        AddReviewSeries(flightLogAltitudePlot, "Fusion altitude",
+            s => s.fusion_height_cm ?? double.NaN, ScottPlot.Colors.CornflowerBlue);
         AlignedTimePlotLayout.SizeLegends(plot.Plot, flightLogAltitudePlot.Plot);
         signalTimeCursor = plot.Plot.Add.VerticalLine(0);
         altitudeTimeCursor = flightLogAltitudePlot.Plot.Add.VerticalLine(0);
@@ -374,13 +376,23 @@ public partial class MainWindow
         flightLogSelectedSample.Text = $"Sample {index + 1}/{recordedFlight.Samples.Count} · {sample.elapsed_ms / 1000:F3} s";
         flightLogSelectedValues.Text = $"Roll   {sample.roll,8:F2}°   Pitch {sample.pitch,8:F2}°\n" +
             $"Yaw    {(double.IsFinite(sample.yaw) ? sample.yaw.ToString("F2") + "°" : "N/A"),8}   Gz    {(double.IsFinite(sample.Gz) ? sample.Gz.ToString("F2") + "°/s" : "N/A"),8}\n" +
-            $"Alt    {(sample.altitude_valid ? sample.altitude.ToString("F1") : "N/A"),8} cm  Vz {(sample.Vz_valid != 0 ? sample.Vz.ToString("F2") : "N/A"),8} m/s\n" +
+            $"Alt    {(sample.HasFreshAltitude ? sample.altitude.ToString("F1") : "N/A"),8} cm  Vz {(sample.Vz_valid != 0 ? sample.Vz.ToString("F2") : "N/A"),8} m/s\n" +
             $"M1 {sample.m1:F1}%  M2 {sample.m2:F1}%  M3 {sample.m3:F1}%  M4 {sample.m4:F1}%\n" +
-            $"Loop {sample.loop_dt_ms:F2} ms  ·  Target {sample.altitude_target:F1} cm";
+            $"Loop {sample.loop_dt_ms:F2} ms  ·  PID setpoint {sample.altitude_target:F1} cm";
         if (recordedFlight.HasBmp280Height)
             flightLogSelectedValues.Text += sample.bmp280_relative_cm is double bmpCm
                 ? $"\nBMP280 relative height {bmpCm:F1} cm"
                 : "\nBMP280 relative height unavailable";
+        if (sample.fusion_status_label is string fusionStatus)
+        {
+            flightLogSelectedValues.Text += sample.fusion_status is 2 or 3
+                ? $"\nFusion {sample.fusion_height_cm:F1} cm ± {sample.fusion_sigma_height_cm:F1} cm · {fusionStatus}"
+                : $"\nFusion · {fusionStatus}";
+            if (sample.fusion_status != 0 && sample.fusion_offset_calibrated == false)
+                flightLogSelectedValues.Text += " · sonar offset uncalibrated";
+            if (recordedFlight.FusionControlsAltitude && !sample.HasFreshAltitude)
+                flightLogSelectedValues.Text += " · unavailable for control";
+        }
         flightLogSelectedFlags.Text = $"Error {sample.error_code}: {FlightLogSession.DescribeError(sample.error_code)}\n" +
             $"Altitude hold {(sample.altitude_control_active ? "active" : "inactive")} · Mixer {(sample.mixer_limited ? "limited" : "within limits")}";
         if (sample.landing_active && sample.state is 3 or 4)
@@ -417,7 +429,7 @@ public partial class MainWindow
         if (recordedDrone3D != null && double.IsFinite(sample.roll) && double.IsFinite(sample.pitch))
             recordedDrone3D.Update(new LogData { roll = sample.roll, pitch = sample.pitch,
                 yaw = double.IsFinite(sample.yaw) ? sample.yaw : 0,
-                altitude = sample.altitude_valid && double.IsFinite(sample.altitude) ? sample.altitude : 0 });
+                altitude = sample.HasFreshAltitude && double.IsFinite(sample.altitude) ? sample.altitude : 0 });
     }
 
     private void UpdateFlightPlaybackTime(double positionMs)
@@ -449,8 +461,11 @@ public partial class MainWindow
             ("elapsed_ms", "Time (ms)", -1, "0.0"), ("timestamp_ms", "Boot tick (ms)", 1, null),
             ("state_name", "State", -1, null), ("state", "State code", 1, null), ("error_code", "Error", -1, null),
             ("roll", "Roll (deg)", 1, "0.000"), ("pitch", "Pitch (deg)", 1, "0.000"), ("yaw", "Yaw (deg)", 1, "0.000"),
-            ("Gz", "Gz (deg/s)", 1, "0.000"), ("altitude", "Altitude (cm)", 1, "0.000"), ("altitude_target", "Target (cm)", 1, "0.000"),
+            ("Gz", "Gz (deg/s)", 1, "0.000"), ("altitude", "Altitude (cm)", 1, "0.000"), ("altitude_target", "PID setpoint (cm)", 1, "0.000"),
             ("bmp280_relative_cm", "BMP280 relative height (cm)", 1, "0.0"),
+            ("fusion_status_label", "Fusion status", 1, null), ("fusion_height_cm", "Fusion height (cm)", 1, "0.0"),
+            ("fusion_velocity_ms", "Fusion Vz (m/s)", 1, "0.000"),
+            ("fusion_sigma_height_cm", "Fusion height uncertainty (cm)", 1, "0.0"),
             ("roll_rate_dps", "Roll rate (deg/s)", 1, "0.000"), ("pitch_rate_dps", "Pitch rate (deg/s)", 1, "0.000"),
             ("attitude_rates_valid", "Gyro rates valid", 1, null),
             ("Vz", "Vz (m/s)", 1, "0.000"), ("Vz_valid", "Vz valid", 1, null), ("altitude_valid", "Altitude valid", 1, null),

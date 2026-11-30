@@ -13,14 +13,19 @@ public sealed class FlightLogSession
         100, 100, 100, 100, 100, 10, 10, 1000, 100];
     public int FormatVersion { get; init; } = 1;
     public bool IsSerialRecording { get; init; }
-    public bool IsFullPrecisionSerial => IsSerialRecording && FormatVersion is 7 or FlightLogProtocol.Bmp280FullVersion;
+    public bool IsFullPrecisionSerial => IsSerialRecording && (HasAltitudeFusion ||
+        FormatVersion is 7 or FlightLogProtocol.Bmp280FullVersion);
     public string? RecordingEnd { get; init; }
     public DateTime? RecordedAt { get; init; }
     public bool IsCompact => FormatVersion is 4 or FlightLogProtocol.Bmp280CompactVersion;
     public bool HasImuTrace => !IsCompact && FormatVersion >= 5;
     public bool HasSrf05Trace => !IsCompact && FormatVersion >= 6;
     public bool HasSrf05Details => !IsCompact && FormatVersion >= 7;
-    public bool HasBmp280Height => FormatVersion is FlightLogProtocol.Bmp280FullVersion or FlightLogProtocol.Bmp280CompactVersion;
+    public bool HasBmp280Height => HasAltitudeFusion ||
+        FormatVersion is FlightLogProtocol.Bmp280FullVersion or FlightLogProtocol.Bmp280CompactVersion;
+    public bool HasAltitudeFusion => FormatVersion is
+        FlightLogProtocol.ShadowFusionVersion or FlightLogProtocol.AltitudeFusionVersion;
+    public bool FusionControlsAltitude => FormatVersion == FlightLogProtocol.AltitudeFusionVersion;
     public bool? GyroBasedDamping { get; init; }
     public bool EstimatorSettingsRecorded { get; init; }
     public int? GyroCutoffHz { get; init; }
@@ -50,6 +55,8 @@ public sealed class FlightLogSession
         _ => "Unknown stop reason"
     });
     public Config Configuration { get; init; } = new();
+    internal double? ConfiguredAltitudeTargetCm =>
+        ConfigurationApplied && Configuration.TakeoffAltitudeCm > 0 ? Configuration.TakeoffAltitudeCm : null;
     public double EffectiveHoverThrottle { get; init; }
     public bool AutomaticHoverThrottle { get; init; }
     public byte EnabledSensors { get; init; } // bit 0 MPU6050, 1 QMC5883, 2 SRF05, 3 BMP280
@@ -76,7 +83,7 @@ public sealed class FlightLogSession
     internal static FlightLogSession Decode(byte[] blob, bool liveSample = false)
     {
         if (blob.Length < 128 || blob.Length > FlightLogProtocol.MaxBlobSize ||
-            !blob.AsSpan(0, 4).SequenceEqual("FLOG"u8) || U16(blob, 4) is < 1 or > FlightLogProtocol.Bmp280CompactVersion ||
+            !blob.AsSpan(0, 4).SequenceEqual("FLOG"u8) || U16(blob, 4) is < 1 or > FlightLogProtocol.AltitudeFusionVersion ||
             U16(blob, 36) != 64 || U16(blob, 38) != 64)
             throw new InvalidDataException("Unsupported or damaged flight-log header.");
         int count = U16(blob, 12);
@@ -84,6 +91,8 @@ public sealed class FlightLogSession
         bool compact = version is 4 or FlightLogProtocol.Bmp280CompactVersion;
         int recordSize = version switch
         {
+            FlightLogProtocol.ShadowFusionVersion or FlightLogProtocol.AltitudeFusionVersion =>
+                FlightLogProtocol.AltitudeFusionRecordSize,
             FlightLogProtocol.Bmp280CompactVersion => FlightLogProtocol.Bmp280CompactRecordSize,
             FlightLogProtocol.Bmp280FullVersion => FlightLogProtocol.Bmp280FullRecordSize,
             6 or 7 => FlightLogProtocol.Srf05TraceRecordSize,
@@ -92,7 +101,8 @@ public sealed class FlightLogSession
             3 => FlightLogProtocol.RecordSize,
             _ => FlightLogProtocol.LegacyRecordSize
         };
-        int capacity = version >= FlightLogProtocol.Bmp280FullVersion ? FlightLogProtocol.Bmp280Capacity :
+        int capacity = version >= FlightLogProtocol.ShadowFusionVersion ? FlightLogProtocol.AltitudeFusionCapacity :
+            version >= FlightLogProtocol.Bmp280FullVersion ? FlightLogProtocol.Bmp280Capacity :
             version >= 3 ? FlightLogProtocol.Capacity : FlightLogProtocol.LegacyCapacity;
         int messageCount = version >= 2 ? U16(blob, 48) : 0;
         if (messageCount > FlightLogProtocol.EventCapacity ||
@@ -101,7 +111,8 @@ public sealed class FlightLogSession
             blob.Length != 128 + count * recordSize + messageCount * FlightLogProtocol.EventSize ||
             U16(blob, 16) != (liveSample ? LiveSerialProtocol.IntervalMs : version >= 3 ? 10 : 50) ||
             blob[18] < 1 || blob[18] > (version >= 2 ? 4 : 3) ||
-            (liveSample && (version is not (7 or FlightLogProtocol.Bmp280FullVersion) ||
+            (liveSample && (version is not (7 or FlightLogProtocol.Bmp280FullVersion or
+                                FlightLogProtocol.ShadowFusionVersion or FlightLogProtocol.AltitudeFusionVersion) ||
                             count != 1 || messageCount != 0 || blob[18] != 4)))
             throw new InvalidDataException("Flight-log length or sample count is invalid.");
 
@@ -184,7 +195,7 @@ public sealed class FlightLogSession
             };
             if (session.HasImuTrace) DecodeImuTrace(blob, offset + 124, sample);
             if (session.HasSrf05Trace) DecodeSrf05Trace(blob, offset + 192, sample, session.HasSrf05Details);
-            if (version == FlightLogProtocol.Bmp280FullVersion)
+            if (version == FlightLogProtocol.Bmp280FullVersion || session.HasAltitudeFusion)
             {
                 double height = ReadFloat(blob, offset + FlightLogProtocol.Srf05TraceRecordSize);
                 if (double.IsFinite(height)) sample.bmp280_relative_cm = height;
@@ -194,6 +205,9 @@ public sealed class FlightLogSession
                 short height = BinaryPrimitives.ReadInt16LittleEndian(blob.AsSpan(offset + FlightLogProtocol.CompactRecordSize));
                 if (height != short.MinValue) sample.bmp280_relative_cm = height;
             }
+            if (session.HasAltitudeFusion)
+                DecodeAltitudeFusion(blob, offset + FlightLogProtocol.Bmp280FullRecordSize, sample,
+                    session.FusionControlsAltitude);
             session.Samples.Add(sample);
         }
         for (int i = 0; i < messageCount; i++)
@@ -206,6 +220,36 @@ public sealed class FlightLogSession
                 blob[offset + 6] == 1, Encoding.UTF8.GetString(blob, offset + 8, length)));
         }
         return session;
+    }
+
+    private static void DecodeAltitudeFusion(byte[] blob, int offset, LogData sample, bool active)
+    {
+        float height = ReadFloat(blob, offset);
+        float speed = ReadFloat(blob, offset + 4);
+        float heightSigma = ReadFloat(blob, offset + 8);
+        float speedSigma = ReadFloat(blob, offset + 12);
+        float bmpHeight = ReadFloat(blob, offset + 16);
+        byte status = blob[offset + 24], sonarDecision = blob[offset + 25],
+            bmpDecision = blob[offset + 26], flags = blob[offset + 27];
+        if (status > 4 || sonarDecision > (active ? 7 : 6) || bmpDecision > 6 || (flags & ~7) != 0 ||
+            !float.IsFinite(height) || !float.IsFinite(speed) ||
+            !float.IsFinite(heightSigma) || heightSigma < 0 ||
+            !float.IsFinite(speedSigma) || speedSigma < 0 || float.IsInfinity(bmpHeight))
+            throw new InvalidDataException("Invalid altitude fusion trace.");
+
+        sample.fusion_controls_altitude = active;
+        sample.fusion_height_cm = height;
+        sample.fusion_velocity_ms = speed;
+        sample.fusion_sigma_height_cm = heightSigma;
+        sample.fusion_sigma_velocity_ms = speedSigma;
+        sample.fusion_bmp_relative_cm = float.IsFinite(bmpHeight) ? bmpHeight : null;
+        sample.fusion_bmp_sample_ms = bmpDecision != 0 ? U32(blob, offset + 20) : null;
+        sample.fusion_status = status;
+        sample.fusion_sonar_decision = sonarDecision;
+        sample.fusion_bmp_decision = bmpDecision;
+        sample.fusion_imu_used = (flags & 1) != 0;
+        sample.fusion_offset_calibrated = (flags & 2) != 0;
+        sample.altitude_fresh = (flags & 4) != 0;
     }
 
     private static void DecodeSrf05Trace(byte[] blob, int offset, LogData sample, bool details)

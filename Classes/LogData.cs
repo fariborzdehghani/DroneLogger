@@ -15,6 +15,9 @@ namespace DroneLogger.Classes
         };
         public ushort error_code { get; set; }
         public bool altitude_valid { get; set; } = true;
+        public bool? altitude_fresh { get; set; }
+        internal bool HasFreshAltitude => altitude_fresh ?? (altitude_valid &&
+            (!srf05_trace_valid || (srf05_age_ms is <= 300 && srf05_result != 3)));
         public bool altitude_control_active { get; set; }
         public bool mixer_limited { get; set; }
         public bool landing_active { get; set; }
@@ -45,23 +48,36 @@ namespace DroneLogger.Classes
         public byte? srf05_result { get; set; }
         public double? srf05_raw_distance_cm { get; set; }
         public byte? srf05_filter_result { get; set; }
+        internal bool TryGetRawSrf05Distance(out double distanceCm)
+        {
+            distanceCm = srf05_raw_distance_cm ?? double.NaN;
+            return srf05_trace_valid && srf05_last_echo_ms.HasValue &&
+                double.IsFinite(distanceCm) && distanceCm > 0;
+        }
+
         public bool TryGetRawSrf05Echo(out double timeSeconds, out double distanceCm)
         {
             timeSeconds = distanceCm = double.NaN;
-            if (!srf05_trace_valid || srf05_last_echo_ms is not uint echoMs ||
-                srf05_raw_distance_cm is not double rawCm || !double.IsFinite(rawCm) || rawCm <= 0 ||
-                !double.IsFinite(elapsed_ms)) return false;
+            if (!double.IsFinite(elapsed_ms) || srf05_last_echo_ms is not uint echoMs ||
+                !TryGetRawSrf05Distance(out double rawCm)) return false;
 
             // Raw distance survives timeouts in the cache. Place it at its echo
             // time, including boot-tick wrap, and omit echoes before the retained log.
             uint ageMs = unchecked(timestamp_ms - echoMs);
             if (ageMs > elapsed_ms) return false;
             timeSeconds = (elapsed_ms - ageMs) / 1000.0;
-            distanceCm = rawCm; // All filter outcomes; no tilt compensation or smoothing.
+            distanceCm = rawCm;
             return true;
         }
 
-        public string srf05_filter_status => srf05_filter_result switch
+        public string srf05_filter_status => fusion_controls_altitude == true
+            ? srf05_filter_result switch
+            {
+                0 => "Height estimation inactive", 1 => "Accepted by fusion", 2 => "Waiting for echo confirmation",
+                3 => "Invalid echo input", 4 => "Duplicate, delayed or old echo", 5 => "Rejected by fusion innovation gate",
+                6 => "Invalid fusion state", 7 => "Excessive tilt or unavailable attitude", _ => "Not recorded"
+            }
+            : srf05_filter_result switch
         {
             0 => "Invalid filter input", 1 => "Accepted", 2 => "Rejected due to tilt",
             3 => "Waiting for three echoes", 4 => "Duplicate or old timestamp",
@@ -118,6 +134,23 @@ namespace DroneLogger.Classes
         }
         public double altitude { get; set; }
         public double? bmp280_relative_cm { get; set; }
+        public bool? fusion_controls_altitude { get; set; }
+        public double? fusion_height_cm { get; set; }
+        public double? fusion_velocity_ms { get; set; }
+        public double? fusion_sigma_height_cm { get; set; }
+        public double? fusion_sigma_velocity_ms { get; set; }
+        public double? fusion_bmp_relative_cm { get; set; }
+        public uint? fusion_bmp_sample_ms { get; set; }
+        public byte? fusion_status { get; set; }
+        public byte? fusion_sonar_decision { get; set; }
+        public byte? fusion_bmp_decision { get; set; }
+        public bool? fusion_imu_used { get; set; }
+        public bool? fusion_offset_calibrated { get; set; }
+        public string? fusion_status_label => fusion_status switch
+        {
+            0 => "Uninitialized", 1 => "Acquiring", 2 => "Tracking", 3 => "Degraded", 4 => "Invalid",
+            _ => null
+        };
         public double base_throttle { get; set; }
         public double Vz { get; set; }
         public uint Vz_valid { get; set; }

@@ -175,13 +175,13 @@
 
                 <CheckBox x:Name="chk_Srf05Failsafe"
                           DockPanel.Dock="Right"
-                          Content="SRF05 automatic landing"
+                          Content="Takeoff timeout landing"
                           IsChecked="True"
                           Foreground="#E2E8F0"
                           FontWeight="SemiBold"
                           VerticalAlignment="Center"
                           Margin="18,0,4,0"
-                          ToolTip="Enabled: land on missing/lost SRF05 altitude or takeoff timeout. Disabled: continue bounded throttle and attitude stabilization without altitude guarantees. Apply with Set Configuration while disarmed."/>
+                          ToolTip="Land if liftoff or the target altitude does not settle before its timeout. Apply with Set Configuration while disarmed."/>
 
                 <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <Button x:Name="btn_SetConfig" Content="SET CONFIG" Click="btn_SetConfig_Click" Style="{StaticResource PrimaryButtonStyle}"/>
@@ -348,7 +348,7 @@
                                                     <ColumnDefinition Width="Auto"/>
                                                 </Grid.ColumnDefinitions>
                                                 <Label Padding="0" Grid.Column="0" VerticalAlignment="Center" Margin="0,3,6,3" Content="Takeoff Ramp (%/s):" HorizontalContentAlignment="Right" />
-                                                <TextBox Grid.Column="1" VerticalAlignment="Center" Width="70" Margin="0,3,10,3" HorizontalAlignment="Left" x:Name="txt_TakeoffThrottleRamp" Text="10" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" ToolTip="Initial liftoff throttle ramp: 1 to 30 percent per second. With SRF05 failsafe enabled, liftoff must be confirmed within 10 seconds." />
+                                                <TextBox Grid.Column="1" VerticalAlignment="Center" Width="70" Margin="0,3,10,3" HorizontalAlignment="Left" x:Name="txt_TakeoffThrottleRamp" Text="10" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" ToolTip="Initial liftoff throttle ramp: 1 to 30 percent per second. With takeoff timeout landing enabled, liftoff must be confirmed within 10 seconds." />
                                             </Grid>
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
@@ -952,7 +952,7 @@
                                     </DockPanel>
                                     <ScottPlot:WpfPlot x:Name="flightLogSignalPlot" Grid.Row="1"/>
                                     <ScottPlot:WpfPlot x:Name="flightLogAltitudePlot" Grid.Row="3"
-                                        ToolTip="Orange: raw SRF05 distance, including rejected echoes, before tilt compensation and filtering. Filtered altitude has gaps when invalid. Raw echoes require a log with SRF05 echo details."/>
+                                        ToolTip="Configured takeoff altitude, raw SRF05 distance, and calculated fusion height in cm. Raw SRF05 includes rejected echoes. Fusion height shows the full calculation, including lower-confidence estimates."/>
                                 </Grid>
                                 <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Center" Background="#CBD5E1" ResizeBehavior="PreviousAndNext"/>
                                 <Border Grid.Column="2" Style="{StaticResource FlightReviewCard}">

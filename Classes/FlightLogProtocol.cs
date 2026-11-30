@@ -14,6 +14,9 @@ internal static class FlightLogProtocol
     public const int Bmp280FullVersion = 8, Bmp280CompactVersion = 9, Bmp280Capacity = 502;
     public const int Bmp280FullRecordSize = Srf05TraceRecordSize + 4;
     public const int Bmp280CompactRecordSize = CompactRecordSize + 2;
+    public const int ShadowFusionVersion = 10, AltitudeFusionVersion = 11;
+    public const int AltitudeFusionRecordSize = Bmp280FullRecordSize + 28;
+    public const int AltitudeFusionCapacity = 104 * 1024 / AltitudeFusionRecordSize;
     public const int LegacyRecordSize = 116, LegacyCapacity = 256;
     public const int EventCapacity = 16, EventSize = 104;
     public const int MaxBlobSize = HeaderSize + 64 + Capacity * Srf05TraceRecordSize + EventCapacity * EventSize;
